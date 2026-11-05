@@ -1,0 +1,179 @@
+AI GYM FORM ANALYSIS - COMPREHENSIVE PROJECT SUMMARY
+======================================================
+
+PROJECT OVERVIEW
+----------------
+This is an AI-powered gym exercise form analysis system that uses computer vision (YOLO pose estimation) and machine learning to analyze workout form, detect repetitions, provide feedback, and generate annotated videos with real-time analysis capabilities.
+
+Problem solved: Automated form checking for gym exercises without needing a personal trainer. Provides objective scoring, rep counting, and actionable feedback.
+
+Main objectives:
+- Detect and classify exercises from video
+- Track body poses using YOLO
+- Analyze joint angles and movement patterns
+- Count reps and evaluate form quality
+- Generate annotated videos with overlays
+- Provide real-time dashboard for analysis
+- Offer exercise-specific analysis modules
+
+Intended users: Fitness enthusiasts, gym-goers, personal trainers, athletes wanting to improve form
+
+TECHNOLOGY STACK
+----------------
+Core:
+- Python 3.x (in venv)
+- OpenCV (cv2) - video processing, frame manipulation
+- NumPy - numerical computing
+- Pandas - data manipulation
+- SciPy - signal processing (Savitzky-Golay filters)
+- scikit-learn 1.7.2 - ML models
+
+Computer Vision/AI:
+- Ultralytics YOLO (yolo11m-pose.pt, yolo11n/s variants) - pose estimation, 17 keypoints
+- PyTorch (implied by ultralytics)
+
+Visualization/UI:
+- Matplotlib - plotting graphs
+- Tkinter - live dashboard GUI
+- PIL/Pillow - image handling
+
+Utilities:
+- joblib - model serialization
+- moviepy (likely) - video processing
+
+ARCHITECTURE
+------------
+The project has multiple analysis approaches:
+
+1. UNIFIED PIPELINE (main.py + coach.py + exercise_classifier.py)
+   - Auto-detect exercise via classifier
+   - Analyze form via coach engine
+   - Render annotated video
+   - Optional live dashboard
+
+2. EXERCISE-SPECIFIC MODULES
+   - bicep_curl/ - dedicated bicep curl analysis
+   - push_up/ - dedicated push-up analysis
+   - tricep_form_agent.py, overlay_triceps_analysis.py - tricep analysis
+   - ai-squat-coach/ - separate squat coaching app (MediaPipe based)
+
+3. AGENTS/RECOMMENDERS
+   - form_agent.py, tricep_form_agent.py - agent-based analysis
+   - exercise_recommender.py - recommendations
+
+FOLDER STRUCTURE
+----------------
+Root (D:\Datascience_Project_Esprit):
+- Main pipeline: main.py, coach.py, exercise_classifier.py, live_dashboard.py
+- Exercise modules: bicep_curl/, push_up/
+- Specialized: ai-squat-coach/ (separate app), Notebooks/
+- Models: artifacts/form_model.joblib, models/exercise_classifier.joblib
+- Weights: yolo11*.pt
+- Data: videos/, results/, resultats_biceps/, resultats_triceps/
+- Utils: device.py, YOLO-pose.py, prepare_squat_annotations.py
+
+MAIN MODULES
+------------
+main.py:
+- Pipeline orchestration
+- extract_keypoints_from_video() - uses exercise_classifier.extract_keypoints_fast
+- classify_exercise() - loads models/exercise_classifier.joblib, predicts exercise
+- analyze_form() - loads artifacts/form_model.joblib, calls coach.analyze() and coach.render()
+- launch_dashboard() - injects pre-computed data into LiveDashboard
+- CLI with args: video, --view, --model, --coach-artifacts, --yolo-weights, --dashboard, --show
+
+coach.py (core engine):
+- extract_keypoints() - YOLO inference, returns (kp, eff_fps, orig_fps)
+- clean_keypoints() - interpolation, Savitzky-Golay smoothing
+- ang(), vert_angle() - angle calculations
+- compute_signals() - computes 11 signals per frame (elbow, shoulder, hip, knee, body_line, trunk_tilt, lateral_tilt, wrist_rel, wrist_hip, asymmetries)
+- segment_reps() - finds rep boundaries using peaks/troughs
+- clip_features() - extracts features for model
+- analyze() - full analysis, loads ref data, computes score
+- render() - draws skeleton and overlays on video
+- explain() - generates feedback messages
+
+exercise_classifier.py:
+- FAST_STRIDE for quick extraction
+- extract_keypoints_fast()
+- exercise_features() - feature engineering for classification
+- Classification model predicts exercise type
+
+live_dashboard.py:
+- Tkinter GUI
+- Loads pre-computed data or runs full analysis
+- Shows video with playback controls
+- Displays score and rep count
+- Has cleanup for Tkinter callbacks
+
+EXECUTION FLOW
+--------------
+1. User runs: python main.py video.mp4 --view side [--dashboard]
+2. extract_keypoints_from_video() - loads YOLO, extracts keypoints (cached in results/*.npz)
+3. classify_exercise() - extracts features, predicts exercise type
+4. analyze_form() - loads coach artifacts, analyzes (angles, reps, score), renders annotated video to results/*_coach.mp4, saves JSON
+5. If --dashboard: launch_dashboard() creates LiveDashboard, injects pre-computed data, opens GUI
+
+Data flow: Video -> YOLO -> Keypoints (T,17,3) -> Signals (angles) -> Features -> ML Models -> Score/Feedback -> Rendered Video + JSON
+
+CORE FEATURES
+-------------
+- Auto exercise classification
+- Pose estimation with YOLO
+- Joint angle analysis
+- Rep counting and segmentation
+- Form scoring with ML
+- Personalized feedback
+- Annotated video generation
+- Keypoint caching for speed
+- Live dashboard
+- Exercise-specific modules (bicep curl, push-up detailed analysis)
+- Multiple view angles (front, side, diagonal)
+
+CONFIGURATION
+-------------
+- requirements.txt lists dependencies
+- Models in artifacts/ and models/
+- Weights in root (yolo11m-pose.pt)
+- Results go to results/ automatically
+- Cache in results/*.npz
+
+CURRENT STATE
+-------------
+Fully implemented:
+- Main pipeline (main.py)
+- Coach engine (coach.py)
+- Exercise classifier
+- Live dashboard (basic)
+- Caching system
+- Results organization
+- Exercise-specific modules exist
+
+Incomplete/experimental:
+- ai-squat-coach/ is a separate app (MediaPipe based)
+- Some agents (form_agent.py) appear experimental
+- pyside_dashboard.py mentioned in history but not present now
+- Some modules may be WIP
+
+KNOWN ISSUES (from history):
+- Double skeleton when re-analyzing annotated videos
+- Tkinter callback issues on window close (fixed with guards)
+- CPU-only performance (no GPU)
+- Some Unicode issues in prints
+
+SETUP
+-----
+1. Create venv: python -m venv venv
+2. Activate: venv\Scripts\activate (Windows)
+3. Install: pip install -r requirements.txt
+4. Ensure models exist (artifacts/, models/, yolo11m-pose.pt)
+5. Run: python main.py videos/your_video.mp4 --view side
+
+RECOMMENDATIONS
+---------------
+- Use main.py for unified workflow
+- Use --dashboard for interactive viewing
+- Cache speeds up re-runs significantly
+- Keep original videos in videos/, outputs go to results/
+- For detailed analysis, use exercise-specific modules
+- GPU would greatly improve performance

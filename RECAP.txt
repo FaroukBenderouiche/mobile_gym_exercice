@@ -1,0 +1,303 @@
+====================================================================
+ GYM COACH - PROJECT RECAP
+ Last updated: 2026-11-05
+====================================================================
+
+0. CURRENT STATUS AT A GLANCE
+--------------------------------------------------------------------
+  [DONE] Flutter app: camera -> YUV420->JPEG -> WebSocket -> skeleton
+  [DONE] Flutter app: coaching HUD (exercise, reps, phase, angle, cue)
+  [DONE] Auto-reconnect, frame timeout, camera permission handling
+  [DONE] Coach server (Project 2): classifier + angles + reps + cues
+  [DONE] flutter analyze clean, 9/9 tests passing
+  [TODO] Run on the phone (needs Android SDK + USB debugging)
+  [NOTE] If the phone shows ONLY the skeleton, the app is connected to
+         the pose-only server (or an old build without the HUD).
+         See section 8, "Only skeleton, no HUD".
+
+
+1. GOAL
+--------------------------------------------------------------------
+Live gym-coach app: the phone streams its camera to a PC, the PC runs
+YOLO pose estimation plus the existing exercise classifier / angle math,
+and the phone shows a skeleton overlay with exercise name, rep count,
+joint angle and coaching feedback.
+
+    Phase 1 = camera -> pose -> skeleton overlay        (DONE)
+    Phase 2 = exercise classification + reps + feedback (DONE, basic)
+
+
+2. TWO PROJECTS
+--------------------------------------------------------------------
+Project 1 - Flutter app (this folder)
+    D:\flutter-workspace\flutter_data_science_app
+
+    The phone side only:
+      - captures camera frames
+      - encodes YUV420 -> JPEG (background isolate) and rotates upright
+      - sends ONE frame at a time over WebSocket (drops extra frames)
+      - parses the reply and draws the skeleton + coaching HUD
+
+Project 2 - Python coach + server (your data-science project)
+    D:\Datascience_Project_Esprit
+
+    The intelligence side only:
+      - YOLO11 pose (yolo11m-pose.pt) -> 17 COCO keypoints
+      - exercise_classifier.joblib -> abs / back / bicep_curl /
+        push_up / shoulder / squat / tricep
+      - coach.ang() -> joint angles (elbow, shoulder, hip, knee)
+      - threshold-based phase detection -> up / down / transition
+      - threshold-based coaching cues -> feedback text
+      - NEW files added (existing files untouched):
+          server_realtime.py        FastAPI WebSocket server
+          test_server_realtime.py   video-file test client
+          README_realtime.md        setup notes
+
+    Existing video pipeline (main.py / coach.py / dashboard) still works
+    exactly as before, unchanged.
+
+
+3. HOW THEY CONNECT (JSON CONTRACT)
+--------------------------------------------------------------------
+Transport: WebSocket  ws://<PC_IP>:8001/ws
+Port:       8001 (changed from 8000)
+
+Phone -> PC : one binary JPEG frame per message
+              (already upright, no server-side rotation)
+
+PC -> Phone : JSON
+{
+  "keypoints": [[x, y, confidence], ...],   // 17 points, x/y in 0..1
+  "exercise":  "squat",                     // or "detecting"/"unknown"
+  "reps":      4,                           // int, session total
+  "phase":     "down",                      // up|down|transition|unknown
+  "feedback":  "Go deeper",                 // short coaching cue
+  "angles":    {"knee_left": 92.1, "knee_right": 94.0, ...}
+}
+
+Smaller error reply (no person / decode failure):
+{
+  "keypoints": [],
+  "exercise": "detecting"
+}
+
+Rules kept from the original design:
+  - one frame in flight; extra frames are dropped, never queued
+  - normalised coordinates, so the overlay fits any screen
+  - keypoints always present, so an older server stays compatible
+  - client tolerates missing coaching fields (defensive parsing)
+
+
+4. FLUTTER FILES
+--------------------------------------------------------------------
+lib/
+  main.dart                       entry point, portrait-locked
+  core/config.dart                WS URL, 15 FPS cap, 2 s reply timeout
+  models/pose_result.dart         defensive JSON parsing + coaching fields
+  services/ws_service.dart        single-frame WS + auto-reconnect/backoff
+  services/frame_encoder.dart     YUV420 -> RGB -> JPEG + rotation (isolate)
+  widgets/skeleton_painter.dart   COCO-17 skeleton (green lines, red joints)
+  screens/live_screen.dart        camera, permissions, status, HUD, retry
+
+test/
+  pose_result_test.dart           keypoints + coaching field parsing
+  frame_encoder_test.dart         YUV->JPEG round-trip + 90 deg rotation
+
+Platform config:
+  android/app/src/main/AndroidManifest.xml
+      CAMERA, INTERNET, usesCleartextTraffic="true" (ws:// needs this)
+  ios/Runner/Info.plist
+      NSCameraUsageDescription
+
+Dependencies added: camera, web_socket_channel, image
+
+Other docs:
+  README.md        setup + troubleshooting
+  RECAP.txt        this file
+
+
+5. WHAT THE APP SHOWS (AND WHAT IT DOES NOT JUDGE)
+--------------------------------------------------------------------
+  SHOWN LIVE (coach server running):
+    - skeleton overlay (17 keypoints, green lines, red joints)
+    - detected exercise name (e.g. SQUAT, PUSH UP, BICEP CURL)
+    - rep counter for the current session
+    - phase chip: UP / DOWN / MOVING
+    - main joint angle for that exercise (knee or elbow, in degrees)
+    - one short feedback cue
+
+  FEEDBACK IS RULE-BASED, NOT A FORM SCORE:
+    - squat:      knee < 90 -> "Good depth!", < 120 -> "Go deeper"
+    - push_up:    elbow < 90 -> "Good form!", > 120 -> "Lower your chest"
+    - bicep_curl: -> "Keep your elbows close" / "Curl all the way up"
+    - tricep:     -> "Good extension" / "Extend fully at the top"
+    - otherwise:  "Keep going!"
+
+  NOT DONE LIVE:
+    - no 0-10 form score from the trained form_model.joblib
+    - no per-rep fault list from the offline video pipeline
+    - no report/JSON/video export from the phone
+    For that, use the offline pipeline: main.py video.mp4 --view side
+
+  The HUD is hidden automatically when the server sends keypoints only,
+  so the app still works against the minimal pose server.
+
+
+6. WHAT CHANGED IN THE LAST STEP (Flutter only)
+--------------------------------------------------------------------
+  - lib/models/pose_result.dart
+      Added exercise, reps, phase, feedback, angles.
+      Added displayExercise ("push_up" -> "Push Up"),
+      angleFor("knee") (averages left/right), primaryJoint,
+      hasCoaching. All parsing is defensive: bad data is ignored.
+  - lib/screens/live_screen.dart
+      Added _CoachHud: exercise name, rep counter, phase chip,
+      main joint angle in degrees, feedback text.
+      Hidden automatically if the server sends keypoints only.
+  - test/pose_result_test.dart
+      Added tests for coaching fields, defaults and malformed input.
+
+  Previously (Phase 1):
+      camera capture, YUV420->JPEG encoder, WS client with reconnect,
+      skeleton painter, permission/lifecycle handling, Android/iOS setup.
+
+  Verification:
+      flutter analyze  -> No issues found
+      flutter test     -> 9/9 tests passed
+
+
+7. NETWORK / IP / PORT (IMPORTANT)
+--------------------------------------------------------------------
+  The PC address is assigned by the router (DHCP), so it CAN CHANGE.
+  The phone can only connect if both are on the same Wi-Fi network.
+
+  Current PC addresses (check again with `ipconfig`):
+      Wi-Fi       172.18.5.211     <- usually the one the phone uses
+      Ethernet    192.168.1.17
+      VMware/VirtualBox adapters (192.168.x.1) are NOT for the phone
+
+  Default in lib/core/config.dart:
+      ws://192.168.1.20:8001/ws     <- stale, from an older network
+
+  Because the IP can change, the safest habit is to always pass the
+  address at run time instead of editing code:
+
+      flutter run --dart-define=WS_URL=ws://172.18.5.211:8001/ws
+
+  Rule: --port flag on the server and WS_URL on the app must match.
+
+
+8. HOW TO RUN
+--------------------------------------------------------------------
+A. Start the coach server on the PC
+   (run from D:\Datascience_Project_Esprit, using its venv)
+
+       .\venv\Scripts\python.exe -m uvicorn server_realtime:app ^
+           --host 0.0.0.0 --port 8001
+
+   First run loads yolo11m-pose.pt and the classifier. Wait for:
+       Uvicorn running on http://0.0.0.0:8001
+
+   Optional smoke test without a phone:
+
+       python test_server_realtime.py videos\pushup_side.mp4
+
+B. Allow the port (admin PowerShell, once)
+
+       netsh advfirewall firewall add rule name="gymcoach" ^
+           dir=in action=allow protocol=TCP localport=8001
+
+C. Identify which server is running (from the phone browser)
+
+       http://<PC_IP>:8001/health
+
+   Coach server  -> {"ok":true,"model":"yolo11m-pose.pt",
+                     "exercise_classifier":"ready","fps":15.0}
+   Pose-only     -> {"ok":true,"model":"yolo11n-pose.pt"}
+                    (skeleton only, no HUD data)
+
+   If the browser cannot open it: wrong IP, firewall, or another Wi-Fi.
+
+D. Run the app on an Android phone (USB debugging on)
+
+       cd D:\flutter-workspace\flutter_data_science_app
+       flutter devices
+       flutter run --dart-define=WS_URL=ws://<PC_IP>:8001/ws
+
+E. Grant camera permission, stand back so the whole body is in frame.
+
+   Expected: green "Connected" chip, skeleton overlay, and after ~2 s a
+   HUD with exercise name, reps, phase, angle and feedback.
+
+
+9. TROUBLESHOOTING
+--------------------------------------------------------------------
+  Only skeleton, no HUD
+      -> You are on the pose-only server (server\server.py), or the
+         installed APK predates the HUD. Check /health (step C), start
+         server_realtime.py, then rebuild with `flutter run`.
+
+  Stays "Connecting…"/"Disconnected"
+      -> Wrong IP in WS_URL, firewall rule missing, or phone on cellular
+         instead of the same Wi-Fi. Open /health in the phone browser.
+
+  Always "DETECTING…"
+      -> Needs ~15 frames (~1 s) before the first classification, and the
+         whole body must be visible with decent lighting. Walk back.
+
+  Reps stay at 0
+      -> Phase detection needs the tracked joint (knee for squat, elbow
+         for push-up/curl) to cross both thresholds. Do full-range reps.
+
+  Skeleton offset or sideways
+      -> Phone should be in portrait; the app already rotates frames and
+         the server must not rotate again.
+
+  Low update rate
+      -> CPU-only PyTorch. Lower imgsz in server_realtime.py (480 -> 320)
+         or reduce AppConfig.maxFps.
+
+  Camera permission denied
+      -> Grant it in Android Settings, then tap "Try again".
+
+  "No Android SDK found"
+      -> Install Android Studio / SDK, then rerun step D.
+
+
+10. KNOWN RISKS / LIMITATIONS
+--------------------------------------------------------------------
+  - Android SDK not installed on this PC at last check
+    ("No Android SDK found"). This is the only blocker to running on
+    the phone.
+  - PyTorch is CPU-only (2.11.0+cpu). Works, but slower. A CUDA build
+    would cut inference from ~100 ms to ~15 ms.
+  - The classifier was pickled with scikit-learn 1.6.1 but the runtime
+    is 1.7.2 (InconsistentVersionWarning). It loads and predicts, but
+    pin scikit-learn==1.6.1 in that venv if predictions look odd.
+  - Exercise must be classified before phase/rep logic uses the right
+    joint; the first ~2 seconds show "detecting" and reps may be missed.
+  - Feedback is rule-based (angle thresholds), not the trained form
+    model. form_model.joblib is only used by the offline pipeline.
+  - Rep counting is threshold based, not the ML rep segmentation used
+    offline; fast or partial reps can be missed.
+  - Only ONE person is analysed per frame (highest confidence box).
+  - Windows desktop / web cannot run the camera streaming path; the app
+    shows a clear message instead of crashing.
+  - Nothing is recorded: frames live in RAM only and are discarded.
+
+
+11. NEXT STEPS (optional)
+--------------------------------------------------------------------
+  1. Get the app running on the phone (Android SDK + flutter run).
+  2. Confirm /health shows the coach server and the HUD appears.
+  3. If reps feel rough: move phase detection to a rolling
+     coach.segment_reps() call over the buffer.
+  4. If feedback must be "smart": run form_model.joblib on the rolling
+     buffer at a lower rate (e.g. once per second) and merge its output
+     (score + faults) into the same JSON, then show it in the HUD.
+  5. Optional: text-to-speech on the phone for spoken cues.
+  6. Optional: a session summary screen (duration, total reps, score).
+  7. Optional: make the server address editable in-app so a changing
+     IP does not require a new build.
+
+====================================================================
