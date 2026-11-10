@@ -29,6 +29,12 @@ class WsService {
   bool _disposed = false;
   int _attempt = 0;
 
+  /// Invoked every time the socket becomes usable, including reconnects.
+  ///
+  /// The live screen uses it to re-send the session config so the server
+  /// keeps the selected exercise and view after a network blip.
+  void Function()? onConnected;
+
   Stream<PoseResult> get results => _resultsController.stream;
 
   Stream<WsStatus> get status => _statusController.stream;
@@ -88,6 +94,11 @@ class WsService {
 
     _attempt = 0;
     _emitStatus(WsStatus.connected);
+    try {
+      onConnected?.call();
+    } catch (_) {
+      // A failing callback must not break streaming.
+    }
     _subscription = channel.stream.listen(
       _onMessage,
       onError: (Object _) => _onDisconnected(channel),
@@ -97,18 +108,27 @@ class WsService {
   }
 
   void _onMessage(dynamic message) {
-    _busy = false;
-    _replyTimer?.cancel();
-
     if (message is! String) return;
+
+    Map<String, dynamic>? decoded;
     try {
-      final decoded = jsonDecode(message);
-      if (decoded is! Map<String, dynamic>) return;
-      if (!_resultsController.isClosed) {
-        _resultsController.add(PoseResult.fromJson(decoded));
+      final value = jsonDecode(message);
+      // The pose reply always carries keypoints. Other text messages (such
+      // as the {"status":"configured"} ack) must not release the frame lock
+      // while a frame is genuinely still in flight.
+      if (value is Map<String, dynamic> && value.containsKey('keypoints')) {
+        decoded = value;
       }
     } catch (_) {
-      // Ignore a malformed reply; the next frame will be sent shortly.
+      // Ignore a malformed reply; the frame timeout will release the lock.
+    }
+
+    if (decoded == null) return;
+
+    _busy = false;
+    _replyTimer?.cancel();
+    if (!_resultsController.isClosed) {
+      _resultsController.add(PoseResult.fromJson(decoded));
     }
   }
 
@@ -133,6 +153,21 @@ class WsService {
 
     _replyTimer?.cancel();
     _replyTimer = Timer(AppConfig.frameTimeout, () => _busy = false);
+  }
+
+  /// Sends a text control message (e.g. the session config or a reset).
+  ///
+  /// Does nothing unless the socket is connected. Text messages do not use
+  /// the single-frame lock, so they are never dropped by a pending frame.
+  void sendText(String message) {
+    final channel = _channel;
+    if (_disposed || _status != WsStatus.connected || channel == null) return;
+
+    try {
+      channel.sink.add(message);
+    } catch (_) {
+      // The socket is going away; the reconnect loop will take over.
+    }
   }
 
   void _onDisconnected(WebSocketChannel channel) {

@@ -12,6 +12,21 @@
 .swiftpm/
 migrate_working_dir/
 
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Python (bundled pose server)
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local tooling (Serena assistant cache/config)
+.serena/
+
 # IntelliJ related
 *.iml
 *.ipr
@@ -32,6 +47,7 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/pubspec.lock
 
 # Symbolication related
 app.*.symbols

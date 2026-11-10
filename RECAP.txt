@@ -6,14 +6,19 @@
 0. CURRENT STATUS AT A GLANCE
 --------------------------------------------------------------------
   [DONE] Flutter app: camera -> YUV420->JPEG -> WebSocket -> skeleton
-  [DONE] Flutter app: coaching HUD (exercise, reps, phase, angle, cue)
+  [DONE] Coaching HUD (exercise, reps, phase, angle, cue)
+  [DONE] Setup screen: exercise, view, editable server address
+  [DONE] Form score gauge, last-rep badge, correction lines
+  [DONE] Instant posture alerts + green/red frame border
+  [DONE] Spoken cues (flutter_tts) with mute toggle
+  [DONE] Session summary screen (in-memory stats only)
   [DONE] Auto-reconnect, frame timeout, camera permission handling
   [DONE] Coach server (Project 2): classifier + angles + reps + cues
-  [DONE] flutter analyze clean, 9/9 tests passing
+  [DONE] flutter analyze clean, 27/27 tests passing
   [TODO] Run on the phone (needs Android SDK + USB debugging)
   [NOTE] If the phone shows ONLY the skeleton, the app is connected to
          the pose-only server (or an old build without the HUD).
-         See section 8, "Only skeleton, no HUD".
+         See section 9, "Only skeleton, no HUD".
 
 
 1. GOAL
@@ -65,6 +70,15 @@ Port:       8001 (changed from 8000)
 Phone -> PC : one binary JPEG frame per message
               (already upright, no server-side rotation)
 
+Phone -> PC : control messages (TEXT)
+  {"type":"config","exercise":"auto|squat|push_up|bicep_curl|
+                              tricep|shoulder|abs|back",
+   "view":"side|front|diagonal"}     <- re-sent after every (re)connect
+  {"type":"reset"}                   <- Reset button
+
+Phone -> PC : one binary JPEG frame per message
+              (already upright, no server-side rotation)
+
 PC -> Phone : JSON
 {
   "keypoints": [[x, y, confidence], ...],   // 17 points, x/y in 0..1
@@ -72,7 +86,25 @@ PC -> Phone : JSON
   "reps":      4,                           // int, session total
   "phase":     "down",                      // up|down|transition|unknown
   "feedback":  "Go deeper",                 // short coaching cue
-  "angles":    {"knee_left": 92.1, "knee_right": 94.0, ...}
+  "angles":    {"knee_left": 92.1, "knee_right": 94.0, ...},
+
+  // Optional coaching extensions (app ignores them if missing):
+  "view": "side",                           // side|front|diagonal
+  "exercise_locked": true,                  // auto mode has picked one
+  "form": {"score": 78.4,                   // 0..100, null until 2+ reps
+           "label": "good|needs_work|bad",
+           "p_good": 0.81,
+           "rom_score": 0.92,
+           "reps_scored": 3},
+  "last_rep": {"rep": 4, "rom_deg": 96.2,
+               "seconds": 2.1, "quality": "good"},
+  "corrections": ["Go deeper", "Keep chest up"],
+  "voice": "Go through full range",         // spoken once per rep
+  "highlight_kp": [7, 9],                   // draw these joints orange
+  "rep_highlight_kp": [5, 7],               // reserved for per-rep view
+  "live_alerts": [{"id":"back_rounded",
+                   "text":"Keep your back straight"}],
+  "live_ok": false                          // green/red frame border
 }
 
 Smaller error reply (no person / decode failure):
@@ -85,31 +117,43 @@ Rules kept from the original design:
   - one frame in flight; extra frames are dropped, never queued
   - normalised coordinates, so the overlay fits any screen
   - keypoints always present, so an older server stays compatible
-  - client tolerates missing coaching fields (defensive parsing)
+  - client tolerates missing/malformed fields (defensive parsing)
+  - every extension above is optional: an old server still works
 
 
 4. FLUTTER FILES
 --------------------------------------------------------------------
 lib/
   main.dart                       entry point, portrait-locked
-  core/config.dart                WS URL, 15 FPS cap, 2 s reply timeout
-  models/pose_result.dart         defensive JSON parsing + coaching fields
-  services/ws_service.dart        single-frame WS + auto-reconnect/backoff
+  core/config.dart                WS URL + --dart-define override, FPS/timeout
+  core/server_address.dart        IP:port validation + ws:// URL builder
+  models/pose_result.dart         defensive JSON parsing + all coach fields
+  models/session_stats.dart       in-memory reps/scores/corrections
+  models/correction_window.dart   4 s correction display window
+  services/ws_service.dart        single-frame WS + text control messages
   services/frame_encoder.dart     YUV420 -> RGB -> JPEG + rotation (isolate)
-  widgets/skeleton_painter.dart   COCO-17 skeleton (green lines, red joints)
-  screens/live_screen.dart        camera, permissions, status, HUD, retry
+  services/tts_service.dart       spoken cues, de-duplication, mute
+  widgets/skeleton_painter.dart   COCO-17 skeleton + highlight_kp colouring
+  screens/setup_screen.dart       exercise/view/address, test connection
+  screens/live_screen.dart        camera, HUD, alerts, TTS, reset/stop
+  screens/summary_screen.dart     end-of-session stats
 
 test/
-  pose_result_test.dart           keypoints + coaching field parsing
+  pose_result_test.dart           all fields, old server, malformed input
+  session_stats_test.dart         aggregation, best/worst, top corrections
+  correction_window_test.dart     4 s fade, cap at 2 lines, clear
+  server_address_test.dart        address normalisation + URL building
   frame_encoder_test.dart         YUV->JPEG round-trip + 90 deg rotation
 
 Platform config:
   android/app/src/main/AndroidManifest.xml
-      CAMERA, INTERNET, usesCleartextTraffic="true" (ws:// needs this)
+      CAMERA, INTERNET, usesCleartextTraffic="true" (ws:// needs this),
+      TTS_SERVICE query (flutter_tts on Android 11+)
   ios/Runner/Info.plist
       NSCameraUsageDescription
 
-Dependencies added: camera, web_socket_channel, image
+Dependencies added: camera, web_socket_channel, image,
+                   shared_preferences, flutter_tts, wakelock_plus
 
 Other docs:
   README.md        setup + troubleshooting
@@ -120,11 +164,22 @@ Other docs:
 --------------------------------------------------------------------
   SHOWN LIVE (coach server running):
     - skeleton overlay (17 keypoints, green lines, red joints)
+    - highlighted joints/lines from highlight_kp (orange)
     - detected exercise name (e.g. SQUAT, PUSH UP, BICEP CURL)
     - rep counter for the current session
     - phase chip: UP / DOWN / MOVING
     - main joint angle for that exercise (knee or elbow, in degrees)
-    - one short feedback cue
+    - form score gauge 0-100 + good/needs_work/bad chip
+    - last-rep badge: rep number, ROM degrees, quality
+    - up to 2 correction lines, visible for 4 s after a rep
+    - live posture banner from live_alerts
+    - green frame border when live_ok, red when not
+    - spoken rep cue (voice) and live alert, with a mute toggle
+
+  AFTER STOP:
+    - duration, total reps, average score, best/worst rep,
+      top 3 corrections, exercise and view used
+    - kept in memory only; nothing is stored or uploaded
 
   FEEDBACK IS RULE-BASED, NOT A FORM SCORE:
     - squat:      knee < 90 -> "Good depth!", < 120 -> "Go deeper"
@@ -133,29 +188,48 @@ Other docs:
     - tricep:     -> "Good extension" / "Extend fully at the top"
     - otherwise:  "Keep going!"
 
-  NOT DONE LIVE:
-    - no 0-10 form score from the trained form_model.joblib
-    - no per-rep fault list from the offline video pipeline
+  WHAT THE SCORE IS NOT:
+    - the live score is whatever the server puts in "form"; it is not
+      computed on the phone and it is not the trained form_model.joblib
+      (that model is still only used by the offline video pipeline)
     - no report/JSON/video export from the phone
-    For that, use the offline pipeline: main.py video.mp4 --view side
+    For the offline pipeline: main.py video.mp4 --view side
 
   The HUD is hidden automatically when the server sends keypoints only,
-  so the app still works against the minimal pose server.
+  so the app still works against the minimal pose server. A server that
+  omits the optional fields simply shows no score/alerts and no speech.
 
 
 6. WHAT CHANGED IN THE LAST STEP (Flutter only)
 --------------------------------------------------------------------
-  - lib/models/pose_result.dart
-      Added exercise, reps, phase, feedback, angles.
-      Added displayExercise ("push_up" -> "Push Up"),
-      angleFor("knee") (averages left/right), primaryJoint,
-      hasCoaching. All parsing is defensive: bad data is ignored.
-  - lib/screens/live_screen.dart
-      Added _CoachHud: exercise name, rep counter, phase chip,
-      main joint angle in degrees, feedback text.
-      Hidden automatically if the server sends keypoints only.
-  - test/pose_result_test.dart
-      Added tests for coaching fields, defaults and malformed input.
+  - screens/setup_screen.dart (new)
+      Exercise picker (auto + 7 classes), view picker (side/front/
+      diagonal), placement hint, editable server address with validation,
+      "Test connection" (opens the WebSocket), remembered with
+      shared_preferences.
+  - screens/live_screen.dart (rewritten)
+      Receives exercise/view/serverUrl; sends the config after every
+      (re)connect; score gauge, last-rep badge, 4 s corrections, live
+      alert banner, green/red border, reset/stop, mute, wakelock.
+  - screens/summary_screen.dart (new)
+      Duration, reps, average score, best/worst rep, top corrections.
+  - models/pose_result.dart
+      Added view, exerciseLocked, form, lastRep, corrections, voice,
+      highlightKp, repHighlightKp, liveAlerts, liveOk - all defensive.
+  - models/session_stats.dart (new)   in-memory aggregation
+  - models/correction_window.dart (new)   4 s correction fade logic
+  - services/tts_service.dart (new)
+      One cue per rep, no overlap, 3 s min gap, 10 s duplicate skip,
+      live alert once per active period and per 5 s, persisted mute.
+  - services/ws_service.dart
+      Added sendText() and onConnected (config re-send on reconnect).
+  - core/server_address.dart (new)   address validation + URL builder
+  - widgets/skeleton_painter.dart
+      highlight_kp joints and touching lines drawn orange; unchanged
+      when the field is absent.
+  - main.dart                home is now SetupScreen
+  - AndroidManifest.xml      TTS_SERVICE query added
+  - tests                    27/27 passing
 
   Previously (Phase 1):
       camera capture, YUV420->JPEG encoder, WS client with reconnect,
@@ -163,7 +237,7 @@ Other docs:
 
   Verification:
       flutter analyze  -> No issues found
-      flutter test     -> 9/9 tests passed
+      flutter test     -> 27/27 tests passed
 
 
 7. NETWORK / IP / PORT (IMPORTANT)
@@ -177,14 +251,19 @@ Other docs:
       VMware/VirtualBox adapters (192.168.x.1) are NOT for the phone
 
   Default in lib/core/config.dart:
-      ws://192.168.1.20:8001/ws     <- stale, from an older network
+      ws://172.18.5.211:8001/ws
 
-  Because the IP can change, the safest habit is to always pass the
-  address at run time instead of editing code:
+  The setup screen pre-fills that address, and the address you press
+  Start with is saved in shared_preferences. When DHCP changes the IP,
+  type the new one on the setup screen - no rebuild required.
+
+  Optional: `--dart-define=WS_URL=...` still overrides the first-run
+  default (useful for a fresh install / CI build):
 
       flutter run --dart-define=WS_URL=ws://172.18.5.211:8001/ws
 
-  Rule: --port flag on the server and WS_URL on the app must match.
+  Rule: --port flag on the server and the app address must match.
+  The setup screen's "Test connection" opens the WebSocket directly.
 
 
 8. HOW TO RUN
@@ -222,12 +301,18 @@ D. Run the app on an Android phone (USB debugging on)
 
        cd D:\flutter-workspace\flutter_data_science_app
        flutter devices
-       flutter run --dart-define=WS_URL=ws://<PC_IP>:8001/ws
+       flutter run -d <device-id>
+       # or, to pre-fill a specific PC:
+       flutter run -d <device-id> --dart-define=WS_URL=ws://<PC_IP>:8001/ws
 
-E. Grant camera permission, stand back so the whole body is in frame.
+E. On the setup screen: confirm the address, tap "Test connection"
+   (optional), pick the exercise and the view, then Start.
+
+F. Grant camera permission, stand back so the whole body is in frame.
 
    Expected: green "Connected" chip, skeleton overlay, and after ~2 s a
-   HUD with exercise name, reps, phase, angle and feedback.
+   HUD with exercise name, reps, phase, angle, cue, score gauge, last-rep
+   badge and corrections. Press Stop for the session summary.
 
 
 9. TROUBLESHOOTING
@@ -263,6 +348,24 @@ E. Grant camera permission, stand back so the whole body is in frame.
   "No Android SDK found"
       -> Install Android Studio / SDK, then rerun step D.
 
+  "Test connection" fails / app stays Disconnected
+      -> The address must be the PC's Wi-Fi IPv4 (the one from ipconfig),
+         the same Wi-Fi network, port 8001, and the firewall rule applied.
+         Try http://<PC_IP>:8001/health in the phone browser first.
+
+  Score gauge missing / says "Do 2+ reps to get a score"
+      -> The running server does not send "form", or fewer than 2 reps
+         have been scored. An old server simply omits the field.
+
+  No spoken cues
+      -> Check the mute icon in the HUD, the phone media volume, and that
+         the Android TTS engine is installed (Settings > Text-to-speech).
+         Cues also obey a 3 s minimum gap and a 10 s duplicate window.
+
+  HUD is missing after an update
+      -> Old APK. Rebuild/reinstall with `flutter run` (setup screen
+         first means the new build is installed correctly).
+
 
 10. KNOWN RISKS / LIMITATIONS
 --------------------------------------------------------------------
@@ -289,15 +392,17 @@ E. Grant camera permission, stand back so the whole body is in frame.
 11. NEXT STEPS (optional)
 --------------------------------------------------------------------
   1. Get the app running on the phone (Android SDK + flutter run).
-  2. Confirm /health shows the coach server and the HUD appears.
-  3. If reps feel rough: move phase detection to a rolling
+  2. Confirm /health shows the coach server and the full HUD appears.
+  3. Make sure server_realtime.py actually emits the optional fields
+     (form, last_rep, corrections, voice, highlight_kp, live_alerts,
+     live_ok) and handles the {"type":"config"} / {"type":"reset"}
+     text messages. Missing fields are simply not displayed.
+  4. If reps feel rough: move phase detection to a rolling
      coach.segment_reps() call over the buffer.
-  4. If feedback must be "smart": run form_model.joblib on the rolling
-     buffer at a lower rate (e.g. once per second) and merge its output
-     (score + faults) into the same JSON, then show it in the HUD.
-  5. Optional: text-to-speech on the phone for spoken cues.
-  6. Optional: a session summary screen (duration, total reps, score).
-  7. Optional: make the server address editable in-app so a changing
-     IP does not require a new build.
+  5. If the score must come from the trained model: run
+     form_model.joblib on the rolling buffer at a lower rate (e.g. once
+     per second) and merge its output into the same "form" field.
+  6. Optional: export the session summary as JSON or a share sheet
+     (currently in-memory only, by design).
 
 ====================================================================

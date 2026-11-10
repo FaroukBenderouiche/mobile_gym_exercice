@@ -2,15 +2,24 @@
 class AppConfig {
   AppConfig._();
 
-  /// WebSocket endpoint of the pose server on the PC.
+  /// Compile-time override passed with `--dart-define=WS_URL=...`.
   ///
-  /// `ipconfig` changes this whenever the router hands the PC a new address.
-  /// Override without editing this file:
-  /// `flutter run --dart-define=WS_URL=ws://192.168.1.50:8001/ws`
-  static const String wsUrl = String.fromEnvironment(
-    'WS_URL',
-    defaultValue: 'ws://192.168.1.20:8001/ws',
-  );
+  /// Empty when the app was built without it.
+  static const String wsUrlOverride = String.fromEnvironment('WS_URL');
+
+  /// Fallback used when no `--dart-define` was supplied.
+  ///
+  /// The setup screen lets the user type and save the server address, so a
+  /// DHCP change does not require editing this file or rebuilding.
+  static const String _fallbackWsUrl = 'ws://172.18.5.211:8001/ws';
+
+  /// WebSocket endpoint of the pose server on the PC.
+  static const String wsUrl = wsUrlOverride == ''
+      ? _fallbackWsUrl
+      : wsUrlOverride;
+
+  /// Whether the endpoint came from `--dart-define=WS_URL`.
+  static bool get hasWsUrlOverride => wsUrlOverride.isNotEmpty;
 
   /// Upper bound on frames sent to the server per second.
   ///

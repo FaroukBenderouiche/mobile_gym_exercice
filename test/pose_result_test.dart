@@ -101,5 +101,151 @@ void main() {
       expect(pose.angles, {'hip_left': 90.0});
       expect(pose.angleFor('knee'), isNull);
     });
+
+    test('reads the optional coaching extension fields', () {
+      final pose = PoseResult.fromJson({
+        'keypoints': [
+          [0.1, 0.2, 0.9],
+        ],
+        'view': 'side',
+        'exercise_locked': true,
+        'form': {
+          'score': 78.4,
+          'label': 'good',
+          'p_good': 0.81,
+          'rom_score': 0.92,
+          'reps_scored': 3,
+        },
+        'last_rep': {
+          'rep': 4,
+          'rom_deg': 96.2,
+          'seconds': 2.1,
+          'quality': 'good',
+        },
+        'corrections': ['Go deeper', 'Keep chest up'],
+        'voice': 'Go through full range',
+        'highlight_kp': [7, 9],
+        'rep_highlight_kp': [5, 7],
+        'live_alerts': [
+          {'id': 'back_rounded', 'text': 'Keep your back straight'},
+          {'text': 'Head up'},
+        ],
+        'live_ok': false,
+      });
+
+      expect(pose.view, 'side');
+      expect(pose.exerciseLocked, isTrue);
+      expect(pose.form, isNotNull);
+      expect(pose.form!.score, 78.4);
+      expect(pose.form!.label, 'good');
+      expect(pose.form!.pGood, 0.81);
+      expect(pose.form!.romScore, 0.92);
+      expect(pose.form!.repsScored, 3);
+      expect(pose.lastRep!.rep, 4);
+      expect(pose.lastRep!.romDeg, 96.2);
+      expect(pose.lastRep!.seconds, 2.1);
+      expect(pose.lastRep!.quality, 'good');
+      expect(pose.corrections, ['Go deeper', 'Keep chest up']);
+      expect(pose.voice, 'Go through full range');
+      expect(pose.highlightKp, [7, 9]);
+      expect(pose.paintedHighlightKp, [7, 9]);
+      expect(pose.repHighlightKp, [5, 7]);
+      expect(pose.liveAlerts, hasLength(2));
+      expect(pose.liveAlerts.first.id, 'back_rounded');
+      expect(pose.liveAlerts.first.text, 'Keep your back straight');
+      // Missing ids fall back to the lower-cased text.
+      expect(pose.liveAlerts.last.id, 'head up');
+      expect(pose.liveOk, isFalse);
+    });
+
+    test('defaults the extension fields for an old server', () {
+      final pose = PoseResult.fromJson({
+        'keypoints': [
+          [0.5, 0.2, 0.9],
+        ],
+      });
+
+      expect(pose.view, isEmpty);
+      expect(pose.exerciseLocked, isFalse);
+      expect(pose.form, isNull);
+      expect(pose.lastRep, isNull);
+      expect(pose.corrections, isEmpty);
+      expect(pose.voice, isEmpty);
+      expect(pose.highlightKp, isNull);
+      expect(pose.paintedHighlightKp, isEmpty);
+      expect(pose.repHighlightKp, isNull);
+      expect(pose.liveAlerts, isEmpty);
+      expect(pose.liveOk, isNull);
+    });
+
+    test('ignores malformed extension fields', () {
+      final pose = PoseResult.fromJson({
+        'keypoints': <Object?>[],
+        'view': 7,
+        'exercise_locked': 'yes',
+        'form': 'bad',
+        'last_rep': ['nope'],
+        'corrections': 'nope',
+        'voice': 42,
+        'highlight_kp': {'a': 1},
+        'rep_highlight_kp': 'nope',
+        'live_alerts': [
+          'nope',
+          4,
+          {'id': 1, 'text': ''},
+        ],
+        'live_ok': 'true',
+      });
+
+      expect(pose.view, isEmpty);
+      expect(pose.exerciseLocked, isFalse);
+      expect(pose.form, isNull);
+      expect(pose.lastRep, isNull);
+      expect(pose.corrections, isEmpty);
+      expect(pose.voice, isEmpty);
+      expect(pose.highlightKp, isNull);
+      expect(pose.repHighlightKp, isNull);
+      expect(pose.liveAlerts, isEmpty);
+      expect(pose.liveOk, isNull);
+    });
+
+    test('skips malformed values inside form and last_rep', () {
+      final pose = PoseResult.fromJson({
+        'keypoints': <Object?>[],
+        'form': {
+          'score': 'high',
+          'label': 3,
+          'p_good': double.nan,
+          'rom_score': <Object?>[],
+          'reps_scored': 'two',
+        },
+        'last_rep': {
+          'rep': 'four',
+          'rom_deg': 'far',
+          'seconds': null,
+          'quality': <Object?>[],
+        },
+        'highlight_kp': ['a', double.nan, 7],
+      });
+
+      expect(pose.form, isNull);
+      expect(pose.lastRep, isNull);
+      expect(pose.highlightKp, [7]);
+    });
+
+    test('clamps the form score to 0..100', () {
+      expect(
+        PoseResult.fromJson({
+          'form': {'score': 150},
+        }).form!.score,
+        100,
+      );
+      expect(
+        PoseResult.fromJson({
+          'form': {'score': -12},
+        }).form!.score,
+        0,
+      );
+    });
   });
 }

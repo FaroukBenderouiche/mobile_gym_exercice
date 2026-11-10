@@ -22,6 +22,7 @@ class SkeletonPainter extends CustomPainter {
 
   static const Color _lineColor = Color(0xFF69F0AE);
   static const Color _jointColor = Color(0xFFFF5252);
+  static const Color _highlightColor = Color(0xFFFFAB40);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -31,11 +32,18 @@ class SkeletonPainter extends CustomPainter {
     final pointCount = result.points.length;
     if (pointCount == 0) return;
 
+    final highlighted = result.paintedHighlightKp.toSet();
+
     final linePaint = Paint()
       ..color = _lineColor
       ..strokeWidth = 4
       ..strokeCap = StrokeCap.round;
+    final highlightedLinePaint = Paint()
+      ..color = _highlightColor
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round;
     final jointPaint = Paint()..color = _jointColor;
+    final highlightedJointPaint = Paint()..color = _highlightColor;
 
     Offset pointAt(int index) => Offset(
       result.points[index].dx * size.width,
@@ -51,13 +59,24 @@ class SkeletonPainter extends CustomPainter {
     for (final edge in _skeletonEdges) {
       final a = edge[0];
       final b = edge[1];
-      if (isVisible(a) && isVisible(b)) {
-        canvas.drawLine(pointAt(a), pointAt(b), linePaint);
-      }
+      if (!isVisible(a) || !isVisible(b)) continue;
+
+      // Any edge touching a highlighted joint is drawn in the alert colour.
+      final paint = highlighted.contains(a) || highlighted.contains(b)
+          ? highlightedLinePaint
+          : linePaint;
+      canvas.drawLine(pointAt(a), pointAt(b), paint);
     }
 
     for (var i = 0; i < pointCount; i++) {
-      if (isVisible(i)) canvas.drawCircle(pointAt(i), 5, jointPaint);
+      if (!isVisible(i)) continue;
+
+      final isHighlighted = highlighted.contains(i);
+      canvas.drawCircle(
+        pointAt(i),
+        isHighlighted ? 7 : 5,
+        isHighlighted ? highlightedJointPaint : jointPaint,
+      );
     }
   }
 
